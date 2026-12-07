@@ -1,4 +1,5 @@
 use gtk4::gdk;
+use gtk4::gio;
 use gtk4::glib;
 use gtk4::{
     Application, ApplicationWindow, Box as GtkBox, Button, DragSource,
@@ -806,32 +807,154 @@ pub fn spawn_niri_watcher() -> std::sync::mpsc::Receiver<Vec<NiriWindow>> {
     rx
 }
 
-fn desktop_for_app_id(app_id: &str) -> Option<std::path::PathBuf> {
+const FALLBACK_ICON: &str = "application-x-executable";
+const DOCK_ICON_SIZE: i32 = 62;
+
+thread_local! {
+    static APP_ICON_CACHE: RefCell<HashMap<String, Option<gio::Icon>>> =
+        RefCell::new(HashMap::new());
+    static DESKTOP_INFO_CACHE: RefCell<HashMap<String, Option<gio::DesktopAppInfo>>> =
+        RefCell::new(HashMap::new());
+    static TRAY_THEME_PATHS: RefCell<std::collections::HashSet<String>> =
+        RefCell::new(std::collections::HashSet::new());
+}
+
+fn default_icon_theme() -> Option<gtk4::IconTheme> {
+    gdk::Display::default().map(|d| gtk4::IconTheme::for_display(&d))
+}
+
+fn fallback_icon() -> gio::Icon {
+    gio::ThemedIcon::new(FALLBACK_ICON).upcast()
+}
+
+fn app_id_candidates(app_id: &str) -> Vec<String> {
+    let last = app_id.rsplit('.').next().unwrap_or(app_id);
+    let mut out: Vec<String> = Vec::new();
+    for c in [
+        app_id.to_string(),
+        app_id.to_lowercase(),
+        last.to_string(),
+        last.to_lowercase(),
+    ] {
+        if !c.is_empty() && !out.contains(&c) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn find_desktop_info(app_id: &str) -> Option<gio::DesktopAppInfo> {
     if app_id.is_empty() {
         return None;
     }
-
-    let mut search_dirs: Vec<std::path::PathBuf> = Vec::new();
-
-    if let Some(home) = std::env::var_os("HOME") {
-        search_dirs.push(std::path::Path::new(&home).join(".local/share/applications"));
+    if let Some(hit) = DESKTOP_INFO_CACHE.with(|c| c.borrow().get(app_id).cloned()) {
+        return hit;
     }
-    if let Some(xdg_data_dirs) = std::env::var_os("XDG_DATA_DIRS") {
-        for dir in std::env::split_paths(&xdg_data_dirs) {
-            search_dirs.push(dir.join("applications"));
+
+    let found = (|| {
+        let cands = app_id_candidates(app_id);
+        for c in &cands {
+            if let Some(info) = gio::DesktopAppInfo::new(&format!("{c}.desktop")) {
+                return Some(info);
+            }
         }
-    }
-    search_dirs.push(std::path::PathBuf::from("/usr/share/applications"));
-    search_dirs.push(std::path::PathBuf::from("/usr/local/share/applications"));
 
-    for dir in search_dirs {
-        let candidate = dir.join(format!("{app_id}.desktop"));
-        if candidate.is_file() {
-            return Some(candidate);
+        let lower = app_id.to_lowercase();
+        let suffix = format!(".{lower}");
+        let mut by_id: Option<gio::DesktopAppInfo> = None;
+        let mut by_exec: Option<gio::DesktopAppInfo> = None;
+        let mut by_name: Option<gio::DesktopAppInfo> = None;
+
+        for app in gio::AppInfo::all() {
+            let Some(d) = app.downcast_ref::<gio::DesktopAppInfo>() else {
+                continue;
+            };
+
+            if let Some(wm) = d.string("StartupWMClass") {
+                if wm.eq_ignore_ascii_case(app_id) {
+                    return Some(d.clone());
+                }
+            }
+
+            if by_id.is_none() {
+                if let Some(id) = app.id() {
+                    let id = id.to_lowercase();
+                    let id = id.trim_end_matches(".desktop");
+                    if id == lower || id.ends_with(&suffix) {
+                        by_id = Some(d.clone());
+                    }
+                }
+            }
+            if by_exec.is_none() {
+                let exe = app.executable();
+                if exe
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| n.eq_ignore_ascii_case(app_id))
+                    .unwrap_or(false)
+                {
+                    by_exec = Some(d.clone());
+                }
+            }
+            if by_name.is_none() && app.name().to_lowercase() == lower {
+                by_name = Some(d.clone());
+            }
         }
-    }
 
-    None
+        by_id.or(by_exec).or(by_name)
+    })();
+
+    DESKTOP_INFO_CACHE.with(|c| c.borrow_mut().insert(app_id.to_string(), found.clone()));
+    found
+}
+
+fn usable_icon(theme: &gtk4::IconTheme, icon: gio::Icon) -> Option<gio::Icon> {
+    if let Some(t) = icon.downcast_ref::<gio::ThemedIcon>() {
+        return t
+            .names()
+            .iter()
+            .find(|n| theme.has_icon(n.as_str()))
+            .map(|n| gio::ThemedIcon::new(n.as_str()).upcast());
+    }
+    if let Some(f) = icon.downcast_ref::<gio::FileIcon>() {
+        return f
+            .file()
+            .path()
+            .filter(|p| p.is_file())
+            .map(|_| icon.clone());
+    }
+    Some(icon)
+}
+
+fn lookup_app_icon(app_id: &str) -> Option<gio::Icon> {
+    if app_id.is_empty() {
+        return None;
+    }
+    if let Some(hit) = APP_ICON_CACHE.with(|c| c.borrow().get(app_id).cloned()) {
+        return hit;
+    }
+    let theme = default_icon_theme()?;
+
+    let resolved = find_desktop_info(app_id)
+        .and_then(|info| info.icon())
+        .and_then(|icon| usable_icon(&theme, icon))
+        .or_else(|| {
+            app_id_candidates(app_id)
+                .into_iter()
+                .find(|c| theme.has_icon(c))
+                .map(|c| gio::ThemedIcon::new(&c).upcast())
+        });
+
+    APP_ICON_CACHE.with(|c| c.borrow_mut().insert(app_id.to_string(), resolved.clone()));
+    resolved
+}
+
+fn resolve_app_icon(app_id: &str) -> gio::Icon {
+    lookup_app_icon(app_id).unwrap_or_else(fallback_icon)
+}
+
+fn desktop_for_app_id(app_id: &str) -> Option<std::path::PathBuf> {
+    find_desktop_info(app_id).and_then(|info| info.filename())
 }
 
 #[derive(Clone)]
@@ -941,14 +1064,40 @@ fn spawn_tray_watcher() -> (
 }
 
 fn tray_icon_image(item: &StatusNotifierItem) -> Image {
-    let icon_name = item
-        .icon_name
-        .clone()
-        .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| "image-missing".to_string());
-    let icon = Image::from_icon_name(&icon_name);
-    icon.set_pixel_size(32);
-    icon
+    let name = item.icon_name.clone().filter(|n| !n.is_empty());
+
+    let icon: gio::Icon = (|| {
+        let theme = default_icon_theme()?;
+
+        if let Some(path) = item.icon_theme_path.as_deref().filter(|p| !p.is_empty()) {
+            let new_path = TRAY_THEME_PATHS.with(|s| s.borrow_mut().insert(path.to_string()));
+            if new_path {
+                theme.add_search_path(path);
+            }
+        }
+
+        if let Some(n) = &name {
+            if n.starts_with('/') {
+                if std::path::Path::new(n).is_file() {
+                    return Some(gio::FileIcon::new(&gio::File::for_path(n)).upcast());
+                }
+            } else if theme.has_icon(n) {
+                return Some(gio::ThemedIcon::new(n).upcast());
+            }
+        }
+
+        lookup_app_icon(&item.id)
+            .or_else(|| {
+                name.as_deref()
+                    .and_then(|n| n.strip_suffix("-symbolic").or(Some(n)))
+                    .and_then(lookup_app_icon)
+            })
+    })()
+    .unwrap_or_else(|| gio::ThemedIcon::new("image-missing").upcast());
+
+    let image = Image::from_gicon(&icon);
+    image.set_pixel_size(32);
+    image
 }
 
 fn tray_item_tooltip(item: &StatusNotifierItem) -> String {
@@ -1532,8 +1681,11 @@ fn add_to_desktop(id: u64, app_id: &str, title: &str) {
             return;
         };
         let name = if title.is_empty() { app_id } else { title };
+        let icon = gio::prelude::IconExt::to_string(&resolve_app_icon(app_id))
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| FALLBACK_ICON.to_string());
         let content = format!(
-            "[Desktop Entry]\nType=Application\nName={name}\nExec={exec}\nIcon={app_id}\nTerminal=false\n"
+            "[Desktop Entry]\nType=Application\nName={name}\nExec={exec}\nIcon={icon}\nTerminal=false\n"
         );
         std::fs::write(&dest, content)
     };
@@ -1998,14 +2150,10 @@ fn show_dock_menu(anchor: &Button, id: u64, app_id: &str) {
 }
 
 fn make_dock_btn(win: &NiriWindow) -> Button {
-    let icon_name = if win.app_id.is_empty() {
-        "application-x-executable".to_string()
-    } else {
-        win.app_id.clone()
-    };
+    let gicon = resolve_app_icon(&win.app_id);
 
-    let icon = Image::from_icon_name(&icon_name);
-    icon.set_pixel_size(62);
+    let icon = Image::from_gicon(&gicon);
+    icon.set_pixel_size(DOCK_ICON_SIZE);
     icon.set_halign(gtk4::Align::Start);
 
     let label_text = if win.title.is_empty() {
@@ -2155,7 +2303,7 @@ fn make_dock_btn(win: &NiriWindow) -> Button {
         });
 
         let drag_icon = icon.downgrade();
-        let drag_icon_name = icon_name.clone();
+        let drag_gicon = gicon.clone();
 
         if let Some(settings) = gtk4::Settings::default() {
             settings.set_gtk_dnd_drag_threshold(24);
@@ -2186,15 +2334,9 @@ fn make_dock_btn(win: &NiriWindow) -> Button {
             };
             let theme = gtk4::IconTheme::for_display(&img.display());
             let scale = img.scale_factor();
-            let size = 62;
-            let name = if theme.has_icon(&drag_icon_name) {
-                drag_icon_name.as_str()
-            } else {
-                "application-x-executable"
-            };
-            let paintable = theme.lookup_icon(
-                name,
-                &[],
+            let size = DOCK_ICON_SIZE;
+            let paintable = theme.lookup_by_gicon(
+                &drag_gicon,
                 size,
                 scale,
                 gtk4::TextDirection::None,
@@ -2834,7 +2976,7 @@ pub fn spawn_altdock(app: &Application, dockbox: GtkBox) -> ApplicationWindow {
 
     let dock_shown: Rc<Cell<bool>> = Rc::new(Cell::new(false));
     let switch_gen: Rc<Cell<u64>> = Rc::new(Cell::new(0));
-    const SHOW_DELAY_MS: u64 = 250; // tweak to taste
+    const SHOW_DELAY_MS: u64 = 250;
 
     let end_switch: Rc<dyn Fn(bool)> = {
         let win = win.clone();
