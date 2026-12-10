@@ -2,8 +2,8 @@ use gtk4::gdk;
 use gtk4::gio;
 use gtk4::glib;
 use gtk4::{
-    Application, ApplicationWindow, Box as GtkBox, Button, DragSource,
-    GestureClick, Image, Separator, prelude::*,
+    Application, ApplicationWindow, Box as GtkBox, Button, DragSource, GestureClick, Image,
+    Separator, prelude::*,
 };
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use std::cell::{Cell, RefCell};
@@ -75,7 +75,10 @@ pub struct NiriWindow {
 }
 
 fn parse_scroll_pos(layout: &Value) -> (Option<usize>, Option<usize>) {
-    let Some(arr) = layout.get("pos_in_scrolling_layout").and_then(|p| p.as_array()) else {
+    let Some(arr) = layout
+        .get("pos_in_scrolling_layout")
+        .and_then(|p| p.as_array())
+    else {
         return (None, None);
     };
     (
@@ -267,7 +270,10 @@ impl SnapRecord {
         Some(SnapRecord {
             origin_ws: v.get("origin_ws").and_then(|x| x.as_u64()),
             was_floating: v.get("was_floating")?.as_bool()?,
-            focus_mode: v.get("focus_mode").and_then(|x| x.as_bool()).unwrap_or(false),
+            focus_mode: v
+                .get("focus_mode")
+                .and_then(|x| x.as_bool())
+                .unwrap_or(false),
             width: v.get("width").and_then(|x| x.as_i64()).unwrap_or(0) as i32,
             height: v.get("height").and_then(|x| x.as_i64()).unwrap_or(0) as i32,
             x: v.get("x").and_then(|x| x.as_f64()),
@@ -373,10 +379,7 @@ fn snap_focus_ids() -> Vec<u64> {
 
 fn move_column_to(id: u64, index: usize) {
     send_action(Action::FocusWindow { id });
-    send_action_checked(
-        "move-column-to-index",
-        Action::MoveColumnToIndex { index },
-    );
+    send_action_checked("move-column-to-index", Action::MoveColumnToIndex { index });
 }
 
 fn tile_pair_in_new_workspace(target: u64, dragged: u64) {
@@ -535,13 +538,19 @@ fn restore_split(id: u64) {
         _ => return,
     };
 
-    let Some(current_ws) = windows.iter().find(|w| w.id == id).and_then(|w| w.workspace_id)
+    let Some(current_ws) = windows
+        .iter()
+        .find(|w| w.id == id)
+        .and_then(|w| w.workspace_id)
     else {
         return;
     };
 
     let mut focus_ws: Option<u64> = None;
-    for w in windows.iter().filter(|w| w.workspace_id == Some(current_ws)) {
+    for w in windows
+        .iter()
+        .filter(|w| w.workspace_id == Some(current_ws))
+    {
         let Some(origin_ws) = snap_get(w.id)
             .and_then(|r| r.origin_ws)
             .filter(|o| *o != current_ws)
@@ -609,7 +618,10 @@ fn move_window_to_ws(win_id: u64, ws_id: u64, ws_idx: u8) {
 
     if let Ok(mut sock) = Socket::connect() {
         if let Ok(Ok(Response::Windows(ws))) = sock.send(Request::Windows) {
-            let now = ws.iter().find(|w| w.id == win_id).and_then(|w| w.workspace_id);
+            let now = ws
+                .iter()
+                .find(|w| w.id == win_id)
+                .and_then(|w| w.workspace_id);
             eprintln!(
                 "[altdock] window {win_id} now on workspace {:?} (wanted {ws_id})",
                 now
@@ -675,7 +687,6 @@ fn focus_window_animated(id: u64) {
 }
 
 fn focus_window_animated_from(orig: Option<u64>, id: u64) {
-    
     if desktop_needs_show() {
         signal_capsule();
         focus_window(id);
@@ -807,7 +818,7 @@ pub fn spawn_niri_watcher() -> std::sync::mpsc::Receiver<Vec<NiriWindow>> {
     rx
 }
 
-const FALLBACK_ICON: &str = "application-x-executable";
+const FALLBACK_ICON: &str = "image-missing";
 const DOCK_ICON_SIZE: i32 = 62;
 
 thread_local! {
@@ -1086,12 +1097,11 @@ fn tray_icon_image(item: &StatusNotifierItem) -> Image {
             }
         }
 
-        lookup_app_icon(&item.id)
-            .or_else(|| {
-                name.as_deref()
-                    .and_then(|n| n.strip_suffix("-symbolic").or(Some(n)))
-                    .and_then(lookup_app_icon)
-            })
+        lookup_app_icon(&item.id).or_else(|| {
+            name.as_deref()
+                .and_then(|n| n.strip_suffix("-symbolic").or(Some(n)))
+                .and_then(lookup_app_icon)
+        })
     })()
     .unwrap_or_else(|| gio::ThemedIcon::new("image-missing").upcast());
 
@@ -1305,10 +1315,7 @@ fn build_menu_box(
 
                     stack.add_named(&sub_page, Some(&sub_page_name));
                 }
-                stack.set_visible_child_full(
-                    &sub_page_name,
-                    gtk4::StackTransitionType::SlideLeft,
-                );
+                stack.set_visible_child_full(&sub_page_name, gtk4::StackTransitionType::SlideLeft);
             });
         } else {
             let address = address.to_string();
@@ -1356,9 +1363,7 @@ fn show_tray_menu(
         id: 0,
     });
 
-    let popover = GtkBox::builder()
-        .css_classes(["trayMenuPopover"])
-        .build();
+    let popover = GtkBox::builder().css_classes(["trayMenuPopover"]).build();
 
     let stack = gtk4::Stack::builder()
         .transition_type(gtk4::StackTransitionType::SlideLeftRight)
@@ -1560,7 +1565,7 @@ fn update_traybox(
     state.addresses = incoming;
 }
 
-thread_local! { 
+thread_local! {
     static OPEN_DOCK_MENU: RefCell<Option<(u64, GtkBox, Button)>> = const { RefCell::new(None) };
 }
 
@@ -1644,7 +1649,9 @@ fn exec_line_for_pid(pid: i32) -> Option<String> {
         .iter()
         .map(|a| {
             let a = a.replace('%', "%%");
-            if a.chars().any(|c| c.is_whitespace() || "\"'\\$`<>~|&;*?#()".contains(c)) {
+            if a.chars()
+                .any(|c| c.is_whitespace() || "\"'\\$`<>~|&;*?#()".contains(c))
+            {
                 format!("\"{}\"", a.replace('\\', "\\\\").replace('"', "\\\""))
             } else {
                 a
@@ -1662,7 +1669,10 @@ fn add_to_desktop(id: u64, app_id: &str, title: &str) {
         return;
     };
     if let Err(e) = std::fs::create_dir_all(&dir) {
-        eprintln!("[altdock] add to desktop: cannot create {}: {e}", dir.display());
+        eprintln!(
+            "[altdock] add to desktop: cannot create {}: {e}",
+            dir.display()
+        );
         return;
     }
 
@@ -1766,7 +1776,10 @@ fn snap_to_focus_mode(id: u64) {
         .find(|ws| ws.output == cur_ws.output && ws.idx == cur_ws.idx + 1)
         .map(|ws| (ws.id, ws.idx))
     else {
-        eprintln!("[altdock] no workspace after idx {} for focus mode", cur_ws.idx);
+        eprintln!(
+            "[altdock] no workspace after idx {} for focus mode",
+            cur_ws.idx
+        );
         return;
     };
 
@@ -1813,7 +1826,9 @@ fn focus_width_is_full(id: u64) -> Option<bool> {
     if win.is_floating {
         return None;
     }
-    let ws = workspaces.iter().find(|ws| Some(ws.id) == win.workspace_id)?;
+    let ws = workspaces
+        .iter()
+        .find(|ws| Some(ws.id) == win.workspace_id)?;
     let out_w = outputs.get(ws.output.as_ref()?)?.logical.as_ref()?.width as f64;
     if out_w <= 0.0 {
         return None;
@@ -1880,12 +1895,12 @@ fn restore_focus_widths(windows: &[NiriWindow]) {
 }
 
 fn restore_snapped(id: u64, rec: &SnapRecord) {
-    let me = Socket::connect().ok().and_then(|mut sock| {
-        match sock.send(Request::Windows) {
+    let me = Socket::connect()
+        .ok()
+        .and_then(|mut sock| match sock.send(Request::Windows) {
             Ok(Ok(Response::Windows(ws))) => ws.into_iter().find(|w| w.id == id),
             _ => None,
-        }
-    });
+        });
 
     if let Some(origin_ws) = rec.origin_ws {
         let already_there = me.as_ref().and_then(|w| w.workspace_id) == Some(origin_ws);
@@ -1995,9 +2010,9 @@ fn cli_snapped_windows() -> Option<Vec<(niri_ipc::Window, &'static str)>> {
             Some(_) => "split",
             None => {
                 let has_sibling = !w.is_floating
-                    && windows
-                        .iter()
-                        .any(|o| o.id != w.id && !o.is_floating && o.workspace_id == w.workspace_id);
+                    && windows.iter().any(|o| {
+                        o.id != w.id && !o.is_floating && o.workspace_id == w.workspace_id
+                    });
                 if has_sibling { "tiled" } else { continue }
             }
         };
@@ -2032,8 +2047,11 @@ pub fn cli_unsnap(name: &str) -> i32 {
     let app = |w: &niri_ipc::Window| w.app_id.clone().unwrap_or_default().to_lowercase();
     let title = |w: &niri_ipc::Window| w.title.clone().unwrap_or_default().to_lowercase();
 
-    let mut matches: Vec<&niri_ipc::Window> =
-        list.iter().map(|(w, _)| w).filter(|w| app(w) == needle).collect();
+    let mut matches: Vec<&niri_ipc::Window> = list
+        .iter()
+        .map(|(w, _)| w)
+        .filter(|w| app(w) == needle)
+        .collect();
     if matches.is_empty() {
         matches = list
             .iter()
@@ -2090,7 +2108,10 @@ fn show_dock_menu(anchor: &Button, id: u64, app_id: &str) {
     let Some(wrapper) = anchor.parent().and_then(|p| p.downcast::<GtkBox>().ok()) else {
         return;
     };
-    let Some(slot) = wrapper.last_child().and_then(|c| c.downcast::<GtkBox>().ok()) else {
+    let Some(slot) = wrapper
+        .last_child()
+        .and_then(|c| c.downcast::<GtkBox>().ok())
+    else {
         return;
     };
 
@@ -2202,10 +2223,7 @@ fn make_dock_btn(win: &NiriWindow) -> Button {
             click_hover_ctrl.disconnect(handler_id);
         }
 
-        let dbl_ms = b
-            .settings()
-            .gtk_double_click_time()
-            .max(200) as u128;
+        let dbl_ms = b.settings().gtk_double_click_time().max(200) as u128;
         let now = std::time::Instant::now();
         let is_double = last_click
             .get()
@@ -2243,7 +2261,7 @@ fn make_dock_btn(win: &NiriWindow) -> Button {
                 let dragged = DRAGGED_WINDOW.with(|d| d.get());
                 if dragged.is_some() && dragged != Some(id) {
                     b.add_css_class("dockBtnHint");
-                    if b.has_css_class("dockBtnTiled"){
+                    if b.has_css_class("dockBtnTiled") {
                         b.set_halign(gtk4::Align::Fill);
                     }
                 }
@@ -2485,11 +2503,9 @@ fn move_focus_snaps_after_new_window(new_id: u64) {
         .filter(|(id, record)| {
             *id != new_id
                 && record.focus_mode
-                && windows.iter().any(|w| {
-                    w.id == *id
-                        && w.workspace_id == Some(current_ws_id)
-                        && !w.is_floating
-                })
+                && windows
+                    .iter()
+                    .any(|w| w.id == *id && w.workspace_id == Some(current_ws_id) && !w.is_floating)
         })
         .map(|(id, _)| id)
         .collect();
@@ -2625,8 +2641,12 @@ fn monitor_by_connector(name: &str) -> Option<gdk::Monitor> {
 }
 
 fn move_dock_to_focused_output(win: &ApplicationWindow) {
-    let Some(name) = focused_output_name() else { return };
-    let Some(target) = monitor_by_connector(&name) else { return };
+    let Some(name) = focused_output_name() else {
+        return;
+    };
+    let Some(target) = monitor_by_connector(&name) else {
+        return;
+    };
     let current = LayerShell::monitor(win);
     if current.as_ref() == Some(&target) {
         return;
@@ -2650,9 +2670,15 @@ fn restore_dock_monitor(win: &ApplicationWindow) {
 }
 
 fn switch_modifier_held() -> bool {
-    let Some(display) = gdk::Display::default() else { return true };
-    let Some(seat) = display.default_seat() else { return true };
-    let Some(kb) = seat.keyboard() else { return true };
+    let Some(display) = gdk::Display::default() else {
+        return true;
+    };
+    let Some(seat) = display.default_seat() else {
+        return true;
+    };
+    let Some(kb) = seat.keyboard() else {
+        return true;
+    };
     kb.modifier_state().intersects(
         gdk::ModifierType::ALT_MASK
             | gdk::ModifierType::SUPER_MASK
@@ -2895,7 +2921,13 @@ pub fn spawn_altdock(app: &Application, dockbox: GtkBox) -> ApplicationWindow {
             drop(rx);
 
             if let Some(items) = latest {
-                update_traybox(&tray_box, &tray_state, &items, &tray_cmd_tx, &tray_menu_layer);
+                update_traybox(
+                    &tray_box,
+                    &tray_state,
+                    &items,
+                    &tray_cmd_tx,
+                    &tray_menu_layer,
+                );
             }
 
             glib::ControlFlow::Continue

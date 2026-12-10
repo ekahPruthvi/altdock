@@ -3,7 +3,7 @@ use gtk4::gio::File;
 use gtk4::glib;
 use gtk4::{Application, Box as GtkBox, CssProvider, Label, Orientation, prelude::*};
 use gtk4_layer_shell::LayerShell;
-use niri_ipc::{socket::Socket, Action, Request};
+use niri_ipc::{Action, Request, socket::Socket};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -11,6 +11,7 @@ use std::time::Duration;
 use self_update::cargo_crate_version;
 
 mod altdock;
+mod workspace;
 use altdock::spawn_altdock;
 
 const APP_ID: &str = "ekah.scu.altdock";
@@ -19,7 +20,11 @@ fn load_css() {
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
     let own = format!("{home}/.config/altdock/dark.css");
     let shared = format!("{home}/.config/capsule/dark.css");
-    let path = if std::path::Path::new(&own).exists() { own } else { shared };
+    let path = if std::path::Path::new(&own).exists() {
+        own
+    } else {
+        shared
+    };
 
     let css = CssProvider::new();
     css.load_from_file(&File::for_path(&path));
@@ -59,7 +64,11 @@ fn pinned_monitor() -> Option<gtk4::gdk::Monitor> {
     let monitors = display.monitors();
     (0..monitors.n_items())
         .filter_map(|i| monitors.item(i)?.downcast::<gtk4::gdk::Monitor>().ok())
-        .find(|m| m.connector().map(|c| c == connector.as_str()).unwrap_or(false))
+        .find(|m| {
+            m.connector()
+                .map(|c| c == connector.as_str())
+                .unwrap_or(false)
+        })
 }
 
 fn niri_switch_workspace(down: bool) {
@@ -93,9 +102,7 @@ fn activate(app: &Application) {
     dockbox.add_css_class("dockBox");
     let dockbox_anim = dockbox.clone();
 
-    let scroll = gtk4::EventControllerScroll::new(
-        gtk4::EventControllerScrollFlags::VERTICAL,
-    );
+    let scroll = gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::VERTICAL);
     let acc: Rc<Cell<f64>> = Rc::new(Cell::new(0.0));
     scroll.connect_scroll(move |_, _, dy| {
         let total = acc.get() + dy;
@@ -132,6 +139,8 @@ fn activate(app: &Application) {
     if let Some(m) = pinned_monitor() {
         dock_win.set_monitor(Some(&m));
     }
+
+    workspace::spawn_workspace(app);
 
     let hover_ctrl = gtk4::EventControllerMotion::new();
     let pending: Rc<Cell<bool>> = Rc::new(Cell::new(false));
@@ -179,8 +188,8 @@ fn ensure_writable(path: &str) -> Result<(), String> {
     }
 
     if let Some(parent) = path_obj.parent() {
-        let c_parent = CString::new(parent.to_string_lossy().to_string())
-            .map_err(|e| e.to_string())?;
+        let c_parent =
+            CString::new(parent.to_string_lossy().to_string()).map_err(|e| e.to_string())?;
         let dir_writable = unsafe { libc::access(c_parent.as_ptr(), libc::W_OK) == 0 };
         if !dir_writable {
             return Err(format!(
