@@ -60,9 +60,7 @@ fi
 
 # Stage, commit, and push branch changes
 git add .
-read -r -p "Commit message (default: \"release: v${NEW_VERSION}\"): " COMMIT_MSG
-COMMIT_MSG="${COMMIT_MSG:-release: v${NEW_VERSION}}"
-git commit -m "$COMMIT_MSG"
+git commit
 git push
 
 # Confirm before tagging and pushing tags
