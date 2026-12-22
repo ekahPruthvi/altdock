@@ -1,9 +1,9 @@
+use cyri_ipc::{Action, Request, socket::Socket};
 use gtk4::gdk::Display;
 use gtk4::gio::File;
 use gtk4::glib;
 use gtk4::{Application, Box as GtkBox, CssProvider, Label, Orientation, prelude::*};
 use gtk4_layer_shell::LayerShell;
-use niri_ipc::{Action, Request, socket::Socket};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -11,7 +11,7 @@ use std::time::Duration;
 use self_update::cargo_crate_version;
 
 mod altdock;
-mod workspace;
+// mod workspace;
 use altdock::spawn_altdock;
 
 const APP_ID: &str = "ekah.scu.altdock";
@@ -71,20 +71,20 @@ fn pinned_monitor() -> Option<gtk4::gdk::Monitor> {
         })
 }
 
-fn niri_switch_workspace(down: bool) {
+fn cyri_switch_workspace(down: bool) {
     std::thread::spawn(move || {
         let action = if down {
-            Action::FocusWorkspaceDown {}
+            Action::FocusWorkspaceDown { skip_animation: false }
         } else {
-            Action::FocusWorkspaceUp {}
+            Action::FocusWorkspaceUp { skip_animation: false }
         };
         match Socket::connect() {
             Ok(mut sock) => {
                 if let Err(e) = sock.send(Request::Action(action)) {
-                    eprintln!("niri ipc send failed: {e}");
+                    eprintln!("cyri ipc send failed: {e}");
                 }
             }
-            Err(e) => eprintln!("niri ipc connect failed: {e}"),
+            Err(e) => eprintln!("cyri ipc connect failed: {e}"),
         }
     });
 }
@@ -108,10 +108,10 @@ fn activate(app: &Application) {
         let total = acc.get() + dy;
         if total >= 1.0 {
             acc.set(0.0);
-            niri_switch_workspace(true);
+            cyri_switch_workspace(true);
         } else if total <= -1.0 {
             acc.set(0.0);
-            niri_switch_workspace(false);
+            cyri_switch_workspace(false);
         } else {
             acc.set(total);
         }
@@ -140,7 +140,7 @@ fn activate(app: &Application) {
         dock_win.set_monitor(Some(&m));
     }
 
-    workspace::spawn_workspace(app);
+    // workspace::spawn_workspace(app);
 
     let hover_ctrl = gtk4::EventControllerMotion::new();
     let pending: Rc<Cell<bool>> = Rc::new(Cell::new(false));

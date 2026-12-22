@@ -1,3 +1,4 @@
+use cyri_ipc::{Action, PositionChange, Request, Response, WorkspaceReferenceArg, socket::Socket};
 use gtk4::gdk::Display;
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -7,7 +8,6 @@ use gtk4::{
     Image, Label, Orientation, PolicyType, PropagationPhase, ScrolledWindow,
 };
 use gtk4_layer_shell::{KeyboardMode, Layer, LayerShell};
-use niri_ipc::{Action, PositionChange, Request, Response, WorkspaceReferenceArg, socket::Socket};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io::BufRead;
@@ -111,7 +111,7 @@ fn spawn_overview_watcher() -> mpsc::Receiver<bool> {
 
     std::thread::spawn(move || {
         loop {
-            let child = Command::new("niri")
+            let child = Command::new("cyri")
                 .args(["msg", "-j", "event-stream"])
                 .stdout(Stdio::piped())
                 .spawn();
@@ -131,10 +131,10 @@ fn spawn_overview_watcher() -> mpsc::Receiver<bool> {
                 if line.trim().is_empty() {
                     continue;
                 }
-                let Ok(event) = serde_json::from_str::<niri_ipc::Event>(&line) else {
+                let Ok(event) = serde_json::from_str::<cyri_ipc::Event>(&line) else {
                     continue;
                 };
-                if let niri_ipc::Event::OverviewOpenedOrClosed { is_open } = event {
+                if let cyri_ipc::Event::OverviewOpenedOrClosed { is_open } = event {
                     if last != Some(is_open) {
                         last = Some(is_open);
                         if tx.send(is_open).is_err() {
@@ -162,7 +162,7 @@ fn spawn_data_watcher() -> mpsc::Receiver<Vec<WsSnap>> {
         }
 
         loop {
-            let child = Command::new("niri")
+            let child = Command::new("cyri")
                 .args(["msg", "-j", "event-stream"])
                 .stdout(Stdio::piped())
                 .spawn();

@@ -13,7 +13,7 @@ use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::time::Duration;
 
-use niri_ipc::{
+use cyri_ipc::{
     Action, PositionChange, Request, Response, SizeChange, WorkspaceReferenceArg, socket::Socket,
 };
 use serde_json::Value;
@@ -63,7 +63,7 @@ fn show_desktop_then(window: &ApplicationWindow, f: impl FnOnce() + 'static) {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct NiriWindow {
+pub struct CyriWindow {
     pub id: u64,
     pub title: String,
     pub app_id: String,
@@ -87,7 +87,7 @@ fn parse_scroll_pos(layout: &Value) -> (Option<usize>, Option<usize>) {
     )
 }
 
-fn parse_window(v: &Value) -> Option<NiriWindow> {
+fn parse_window(v: &Value) -> Option<CyriWindow> {
     let id = v.get("id")?.as_u64()?;
     let title = v
         .get("title")
@@ -114,7 +114,7 @@ fn parse_window(v: &Value) -> Option<NiriWindow> {
         .map(parse_scroll_pos)
         .unwrap_or((None, None));
 
-    Some(NiriWindow {
+    Some(CyriWindow {
         id,
         title,
         app_id,
@@ -126,8 +126,8 @@ fn parse_window(v: &Value) -> Option<NiriWindow> {
     })
 }
 
-fn windows_sorted(map: &HashMap<u64, NiriWindow>) -> Vec<NiriWindow> {
-    let mut list: Vec<NiriWindow> = map.values().cloned().collect();
+fn windows_sorted(map: &HashMap<u64, CyriWindow>) -> Vec<CyriWindow> {
+    let mut list: Vec<CyriWindow> = map.values().cloned().collect();
     list.sort_by(|a, b| {
         a.workspace_id
             .unwrap_or(0)
@@ -148,10 +148,10 @@ fn windows_sorted(map: &HashMap<u64, NiriWindow>) -> Vec<NiriWindow> {
     list
 }
 
-fn get_niri_windows_map() -> HashMap<u64, NiriWindow> {
+fn get_cyri_windows_map() -> HashMap<u64, CyriWindow> {
     let mut map = HashMap::new();
 
-    let out = Command::new("niri").args(["msg", "-j", "windows"]).output();
+    let out = Command::new("cyri").args(["msg", "-j", "windows"]).output();
     let Ok(out) = out else {
         return map;
     };
@@ -176,13 +176,13 @@ fn get_niri_windows_map() -> HashMap<u64, NiriWindow> {
 }
 
 fn focus_window(id: u64) {
-    let _ = Command::new("niri")
+    let _ = Command::new("cyri")
         .args(["msg", "action", "focus-window", "--id", &id.to_string()])
         .spawn();
 }
 
 fn get_focused_window_id() -> Option<u64> {
-    let out = Command::new("niri")
+    let out = Command::new("cyri")
         .args(["msg", "-j", "focused-window"])
         .output()
         .ok()?;
@@ -240,7 +240,7 @@ struct SnapRecord {
 }
 
 impl SnapRecord {
-    fn capture(w: &niri_ipc::Window, focus_mode: bool) -> Self {
+    fn capture(w: &cyri_ipc::Window, focus_mode: bool) -> Self {
         SnapRecord {
             origin_ws: w.workspace_id,
             was_floating: w.is_floating,
@@ -328,7 +328,7 @@ fn snap_put(id: u64, rec: SnapRecord, overwrite: bool) {
     }
 }
 
-fn snap_put_focus_keep_origin(w: &niri_ipc::Window) {
+fn snap_put_focus_keep_origin(w: &cyri_ipc::Window) {
     let mut map = snap_load();
     match map.get_mut(&w.id) {
         Some(rec) => rec.focus_mode = true,
@@ -379,7 +379,7 @@ fn snap_focus_ids() -> Vec<u64> {
 
 fn move_column_to(id: u64, index: usize) {
     send_action(Action::FocusWindow { id });
-    send_action_checked("move-column-to-index", Action::MoveColumnToIndex { index });
+    send_action_checked("move-column-to-index", Action::MoveColumnToIndex { index, focus: true });
 }
 
 fn tile_pair_in_new_workspace(target: u64, dragged: u64) {
@@ -419,7 +419,7 @@ fn tile_pair_in_new_workspace(target: u64, dragged: u64) {
         }
     }
 
-    let is_tiled = |w: &niri_ipc::Window| {
+    let is_tiled = |w: &cyri_ipc::Window| {
         snap_is_focus_mode(w.id)
             || (!w.is_floating
                 && windows
@@ -446,6 +446,7 @@ fn tile_pair_in_new_workspace(target: u64, dragged: u64) {
                     "focus-workspace",
                     Action::FocusWorkspace {
                         reference: WorkspaceReferenceArg::Index(ws.idx),
+                        skip_animation: false,
                     },
                 );
                 if mover.is_floating {
@@ -506,6 +507,7 @@ fn tile_pair_in_new_workspace(target: u64, dragged: u64) {
         "focus-workspace",
         Action::FocusWorkspace {
             reference: WorkspaceReferenceArg::Index(new_ws_idx),
+            skip_animation: false,
         },
     );
 
@@ -574,19 +576,20 @@ fn restore_split(id: u64) {
     if let Some(ws) = focus_ws {
         send_action(Action::FocusWorkspace {
             reference: WorkspaceReferenceArg::Id(ws),
+            skip_animation: false,
         });
     }
 }
 
 fn send_action_checked(label: &str, action: Action) -> bool {
     let Ok(mut sock) = Socket::connect() else {
-        eprintln!("[altdock] {label}: could not connect to niri socket");
+        eprintln!("[altdock] {label}: could not connect to cyri socket");
         return false;
     };
     match sock.send(Request::Action(action)) {
         Ok(Ok(_)) => true,
         Ok(Err(e)) => {
-            eprintln!("[altdock] {label}: niri rejected action: {e}");
+            eprintln!("[altdock] {label}: cyri rejected action: {e}");
             false
         }
         Err(e) => {
@@ -709,17 +712,17 @@ fn focus_window_animated_from(orig: Option<u64>, id: u64) {
     });
 }
 
-pub fn spawn_niri_watcher() -> std::sync::mpsc::Receiver<Vec<NiriWindow>> {
-    let (tx, rx) = std::sync::mpsc::channel::<Vec<NiriWindow>>();
+pub fn spawn_cyri_watcher() -> std::sync::mpsc::Receiver<Vec<CyriWindow>> {
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<CyriWindow>>();
 
     std::thread::spawn(move || {
-        let mut windows = get_niri_windows_map();
+        let mut windows = get_cyri_windows_map();
         if tx.send(windows_sorted(&windows)).is_err() {
             return;
         }
 
         loop {
-            let child = Command::new("niri")
+            let child = Command::new("cyri")
                 .args(["msg", "-j", "event-stream"])
                 .stdout(Stdio::piped())
                 .spawn();
@@ -807,7 +810,7 @@ pub fn spawn_niri_watcher() -> std::sync::mpsc::Receiver<Vec<NiriWindow>> {
             }
 
             let _ = child.kill();
-            windows = get_niri_windows_map();
+            windows = get_cyri_windows_map();
             if tx.send(windows_sorted(&windows)).is_err() {
                 return;
             }
@@ -1587,7 +1590,7 @@ fn close_dock_menu() {
     }
 }
 
-fn niri_window_pid(id: u64) -> Option<i32> {
+fn cyri_window_pid(id: u64) -> Option<i32> {
     let mut sock = Socket::connect().ok()?;
     match sock.send(Request::Windows) {
         Ok(Ok(Response::Windows(ws))) => ws.into_iter().find(|w| w.id == id).and_then(|w| w.pid),
@@ -1597,7 +1600,7 @@ fn niri_window_pid(id: u64) -> Option<i32> {
 
 fn force_quit_window(id: u64) {
     let Ok(mut sock) = Socket::connect() else {
-        eprintln!("[altdock] force quit: cannot connect to niri");
+        eprintln!("[altdock] force quit: cannot connect to cyri");
         return;
     };
     let windows = match sock.send(Request::Windows) {
@@ -1686,7 +1689,7 @@ fn add_to_desktop(id: u64, app_id: &str, title: &str) {
     let result: std::io::Result<()> = if let Some(src) = desktop_for_app_id(app_id) {
         std::fs::copy(&src, &dest).map(|_| ())
     } else {
-        let Some(exec) = niri_window_pid(id).and_then(exec_line_for_pid) else {
+        let Some(exec) = cyri_window_pid(id).and_then(exec_line_for_pid) else {
             eprintln!("[altdock] add to desktop: no .desktop file or command line for {app_id}");
             return;
         };
@@ -1738,63 +1741,14 @@ fn snap_to_focus_mode(id: u64) {
         Ok(Ok(Response::Windows(w))) => w,
         _ => return,
     };
-    let workspaces = match sock.send(Request::Workspaces) {
-        Ok(Ok(Response::Workspaces(w))) => w,
-        _ => return,
-    };
     let Some(win) = windows.iter().find(|w| w.id == id) else {
         return;
     };
 
-    let alone = !windows
-        .iter()
-        .any(|o| o.id != id && o.workspace_id == win.workspace_id);
-    if alone {
-        snap_put(id, SnapRecord::capture(win, true), true);
-        if win.is_floating {
-            send_action(Action::MoveWindowToTiling { id: Some(id) });
-        }
-        send_action_checked(
-            "set-window-width",
-            Action::SetWindowWidth {
-                id: Some(id),
-                change: SizeChange::SetProportion(100.0),
-            },
-        );
-        send_action(Action::FocusWindow { id });
-        return;
-    }
-
-    let Some(cur_ws) = win
-        .workspace_id
-        .and_then(|wid| workspaces.iter().find(|ws| ws.id == wid))
-    else {
-        return;
-    };
-    let Some((next_id, next_idx)) = workspaces
-        .iter()
-        .find(|ws| ws.output == cur_ws.output && ws.idx == cur_ws.idx + 1)
-        .map(|ws| (ws.id, ws.idx))
-    else {
-        eprintln!(
-            "[altdock] no workspace after idx {} for focus mode",
-            cur_ws.idx
-        );
-        return;
-    };
-
     snap_put(id, SnapRecord::capture(win, true), true);
-
-    send_action_checked(
-        "focus-workspace",
-        Action::FocusWorkspace {
-            reference: WorkspaceReferenceArg::Index(next_idx),
-        },
-    );
     if win.is_floating {
         send_action(Action::MoveWindowToTiling { id: Some(id) });
     }
-    move_window_to_ws(id, next_id, next_idx);
     send_action_checked(
         "set-window-width",
         Action::SetWindowWidth {
@@ -1867,7 +1821,7 @@ fn is_alone_on_workspace_live(id: u64) -> bool {
             .any(|o| o.id != id && !o.is_floating && o.workspace_id == me.workspace_id)
 }
 
-fn restore_focus_widths(windows: &[NiriWindow]) {
+fn restore_focus_widths(windows: &[CyriWindow]) {
     let shared: Vec<u64> = FOCUS_SHARED.with(|f| f.borrow().iter().copied().collect());
     for id in shared {
         if !snap_is_focus_mode(id) {
@@ -1902,28 +1856,7 @@ fn restore_snapped(id: u64, rec: &SnapRecord) {
             _ => None,
         });
 
-    if let Some(origin_ws) = rec.origin_ws {
-        let already_there = me.as_ref().and_then(|w| w.workspace_id) == Some(origin_ws);
-        if !already_there {
-            if let Ok(mut sock) = Socket::connect() {
-                if let Ok(Ok(Response::Workspaces(workspaces))) = sock.send(Request::Workspaces) {
-                    if let Some(ws) = workspaces.iter().find(|w| w.id == origin_ws) {
-                        move_window_to_ws(id, ws.id, ws.idx);
-                        if rec.focus_mode {
-                            send_action_checked(
-                                "focus-workspace",
-                                Action::FocusWorkspace {
-                                    reference: WorkspaceReferenceArg::Index(ws.idx),
-                                },
-                            );
-                        }
-                    } else {
-                        eprintln!("[altdock] original workspace {origin_ws} no longer exists");
-                    }
-                }
-            }
-        }
-    }
+    let _ = me;
 
     if rec.was_floating {
         send_action_checked(
@@ -1973,7 +1906,7 @@ fn restore_snapped(id: u64, rec: &SnapRecord) {
             send_action(Action::FocusWindow { id });
             send_action_checked(
                 "move-column-to-index",
-                Action::MoveColumnToIndex { index: col },
+                Action::MoveColumnToIndex { index: col, focus: true },
             );
         }
     }
@@ -1993,7 +1926,7 @@ fn remove_from_tiling(id: u64) {
     send_action(Action::FocusWindow { id });
 }
 
-fn cli_snapped_windows() -> Option<Vec<(niri_ipc::Window, &'static str)>> {
+fn cli_snapped_windows() -> Option<Vec<(cyri_ipc::Window, &'static str)>> {
     let mut sock = Socket::connect().ok()?;
     let windows = match sock.send(Request::Windows) {
         Ok(Ok(Response::Windows(w))) => w,
@@ -2023,7 +1956,7 @@ fn cli_snapped_windows() -> Option<Vec<(niri_ipc::Window, &'static str)>> {
 
 pub fn cli_list_snapped() -> i32 {
     let Some(list) = cli_snapped_windows() else {
-        eprintln!("capsule: could not talk to niri");
+        eprintln!("capsule: could not talk to cyri");
         return 1;
     };
     for (w, kind) in list {
@@ -2040,14 +1973,14 @@ pub fn cli_list_snapped() -> i32 {
 
 pub fn cli_unsnap(name: &str) -> i32 {
     let Some(list) = cli_snapped_windows() else {
-        eprintln!("capsule: could not talk to niri");
+        eprintln!("capsule: could not talk to cyri");
         return 1;
     };
     let needle = name.to_lowercase();
-    let app = |w: &niri_ipc::Window| w.app_id.clone().unwrap_or_default().to_lowercase();
-    let title = |w: &niri_ipc::Window| w.title.clone().unwrap_or_default().to_lowercase();
+    let app = |w: &cyri_ipc::Window| w.app_id.clone().unwrap_or_default().to_lowercase();
+    let title = |w: &cyri_ipc::Window| w.title.clone().unwrap_or_default().to_lowercase();
 
-    let mut matches: Vec<&niri_ipc::Window> = list
+    let mut matches: Vec<&cyri_ipc::Window> = list
         .iter()
         .map(|(w, _)| w)
         .filter(|w| app(w) == needle)
@@ -2170,7 +2103,7 @@ fn show_dock_menu(anchor: &Button, id: u64, app_id: &str) {
     OPEN_DOCK_MENU.with(|m| *m.borrow_mut() = Some((id, slot, anchor.clone())));
 }
 
-fn make_dock_btn(win: &NiriWindow) -> Button {
+fn make_dock_btn(win: &CyriWindow) -> Button {
     let gicon = resolve_app_icon(&win.app_id);
 
     let icon = Image::from_gicon(&gicon);
@@ -2375,8 +2308,8 @@ thread_local! {
         RefCell::new(std::collections::HashSet::new());
 }
 
-fn tiled_window_ids(windows: &[NiriWindow]) -> Vec<u64> {
-    let tiled: Vec<&NiriWindow> = windows
+fn tiled_window_ids(windows: &[CyriWindow]) -> Vec<u64> {
+    let tiled: Vec<&CyriWindow> = windows
         .iter()
         .filter(|w| !w.is_floating && w.workspace_id.is_some())
         .collect();
@@ -2414,7 +2347,7 @@ fn tiled_window_ids(windows: &[NiriWindow]) -> Vec<u64> {
     })
 }
 
-fn apply_dock_btn_classes(btn: &Button, win: &NiriWindow, tiled: bool) {
+fn apply_dock_btn_classes(btn: &Button, win: &CyriWindow, tiled: bool) {
     if win.is_focused {
         btn.add_css_class("dockBtnActive");
     } else {
@@ -2463,7 +2396,7 @@ thread_local! {
     static FOCUS_HISTORY: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
 }
 
-fn record_focus(windows: &[NiriWindow]) {
+fn record_focus(windows: &[CyriWindow]) {
     FOCUS_HISTORY.with(|h| {
         let mut h = h.borrow_mut();
         h.retain(|id| windows.iter().any(|w| w.id == *id));
@@ -2741,7 +2674,7 @@ fn update_dockbox(
     tray_box: &GtkBox,
     tray_menu_layer: &GtkBox,
     state: &Rc<RefCell<DockState>>,
-    windows: &[NiriWindow],
+    windows: &[CyriWindow],
 ) {
     let mut state = state.borrow_mut();
     let new_order: Vec<u64> = windows.iter().map(|w| w.id).collect();
@@ -2837,7 +2770,7 @@ pub fn spawn_altdock(app: &Application, dockbox: GtkBox) -> ApplicationWindow {
     let tray_state: Rc<RefCell<TrayState>> = Rc::new(RefCell::new(TrayState::default()));
     let tray_menu_layer = TrayMenuLayer::new();
 
-    let initial = windows_sorted(&get_niri_windows_map());
+    let initial = windows_sorted(&get_cyri_windows_map());
     record_focus(&initial);
     let known_window_ids: Rc<RefCell<std::collections::HashSet<u64>>> =
         Rc::new(RefCell::new(initial.iter().map(|w| w.id).collect()));
@@ -2849,19 +2782,19 @@ pub fn spawn_altdock(app: &Application, dockbox: GtkBox) -> ApplicationWindow {
         &initial,
     );
 
-    let niri_rx = Rc::new(RefCell::new(spawn_niri_watcher()));
+    let cyri_rx = Rc::new(RefCell::new(spawn_cyri_watcher()));
 
     {
         let dockbox_rc = dockbox_rc.clone();
         let tray_box = tray_box.clone();
         let tray_menu_layer = tray_menu_layer.clone();
-        let niri_rx = niri_rx.clone();
+        let cyri_rx = cyri_rx.clone();
         let dock_state = dock_state.clone();
         let known_window_ids = known_window_ids.clone();
 
         glib::timeout_add_local(Duration::from_millis(150), move || {
-            let rx = niri_rx.borrow();
-            let mut latest: Option<Vec<NiriWindow>> = None;
+            let rx = cyri_rx.borrow();
+            let mut latest: Option<Vec<CyriWindow>> = None;
             while let Ok(windows) = rx.try_recv() {
                 latest = Some(windows);
             }
