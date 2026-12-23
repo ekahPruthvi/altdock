@@ -379,7 +379,10 @@ fn snap_focus_ids() -> Vec<u64> {
 
 fn move_column_to(id: u64, index: usize) {
     send_action(Action::FocusWindow { id });
-    send_action_checked("move-column-to-index", Action::MoveColumnToIndex { index, focus: true });
+    send_action_checked(
+        "move-column-to-index",
+        Action::MoveColumnToIndex { index, focus: true },
+    );
 }
 
 fn tile_pair_in_new_workspace(target: u64, dragged: u64) {
@@ -633,55 +636,98 @@ fn move_window_to_ws(win_id: u64, ws_id: u64, ws_idx: u8) {
     }
 }
 
+thread_local! {
+    // window id -> (timer id, generation, current y offset from resting position)
+    static NUDGES: RefCell<HashMap<u64, (glib::SourceId, u64, f64)>> =
+        RefCell::new(HashMap::new());
+    static NUDGE_GEN: Cell<u64> = const { Cell::new(0) };
+}
+
 fn nudge_window(id: u64, offset_y: f64, on_done: impl Fn() + 'static) {
-    let Some((x, y, is_floating)) = get_window_position(id) else {
-        on_done();
-        return;
+    // Stop any nudge still running for this window and continue from its current offset.
+    let prev = NUDGES.with(|m| m.borrow_mut().remove(&id));
+    let start_off = match prev {
+        Some((source_id, _, off)) => {
+            source_id.remove();
+            off
+        }
+        None => {
+            // MoveFloatingWindow SetFixed uses working-area-relative coordinates, but the
+            // IPC position is in workspace-view coordinates. Use relative moves only.
+            match get_window_position(id) {
+                Some((_, _, true)) => 0.0,
+                _ => {
+                    on_done();
+                    return;
+                }
+            }
+        }
     };
 
-    if !is_floating {
-        on_done();
-        return;
-    }
+    let generation = NUDGE_GEN.with(|g| {
+        let next = g.get().wrapping_add(1);
+        g.set(next);
+        next
+    });
 
     const OUT_STEPS: u32 = 12;
     const BACK_STEPS: u32 = 12;
     const TICK_US: u64 = 6_944;
-    let target_y = y + offset_y;
     let step = Rc::new(Cell::new(0u32));
 
-    glib::timeout_add_local(Duration::from_micros(TICK_US), move || {
+    let source_id = glib::timeout_add_local(Duration::from_micros(TICK_US), move || {
+        // A newer nudge replaced this one.
+        if NUDGES.with(|m| {
+            m.borrow()
+                .get(&id)
+                .map_or(true, |(_, g, _)| *g != generation)
+        }) {
+            return glib::ControlFlow::Break;
+        }
+
         let s = step.get();
         let total = OUT_STEPS + BACK_STEPS;
-
         if s >= total {
-            send_action(Action::MoveFloatingWindow {
-                id: Some(id),
-                x: PositionChange::SetFixed(x),
-                y: PositionChange::SetFixed(y),
-            });
+            NUDGES.with(|m| m.borrow_mut().remove(&id));
             on_done();
             return glib::ControlFlow::Break;
         }
 
-        let cur_y = if s < OUT_STEPS {
-            let progress = s as f64 / OUT_STEPS as f64;
+        let cur_off = if s < OUT_STEPS {
+            let progress = (s + 1) as f64 / OUT_STEPS as f64;
             let t = 1.0 - (1.0 - progress).powi(3);
-            y + (target_y - y) * t
+            start_off + (offset_y - start_off) * t
         } else {
-            let progress = (s - OUT_STEPS) as f64 / BACK_STEPS as f64;
+            let progress = (s - OUT_STEPS + 1) as f64 / BACK_STEPS as f64;
             let t = 1.0 - (1.0 - progress).powi(3);
-            target_y + (y - target_y) * t
+            offset_y + (0.0 - offset_y) * t
         };
+
+        let prev_off = NUDGES.with(|m| {
+            let mut map = m.borrow_mut();
+            let entry = map.get_mut(&id).unwrap();
+            let prev_off = entry.2;
+            entry.2 = cur_off;
+            prev_off
+        });
 
         send_action(Action::MoveFloatingWindow {
             id: Some(id),
-            x: PositionChange::SetFixed(x),
-            y: PositionChange::SetFixed(cur_y),
+            x: PositionChange::AdjustFixed(0.0),
+            y: PositionChange::AdjustFixed(cur_off - prev_off),
         });
 
         step.set(s + 1);
         glib::ControlFlow::Continue
+    });
+
+    NUDGES.with(|m| {
+        if let Some((old, _, _)) = m
+            .borrow_mut()
+            .insert(id, (source_id, generation, start_off))
+        {
+            old.remove();
+        }
     });
 }
 
@@ -1849,15 +1895,6 @@ fn restore_focus_widths(windows: &[CyriWindow]) {
 }
 
 fn restore_snapped(id: u64, rec: &SnapRecord) {
-    let me = Socket::connect()
-        .ok()
-        .and_then(|mut sock| match sock.send(Request::Windows) {
-            Ok(Ok(Response::Windows(ws))) => ws.into_iter().find(|w| w.id == id),
-            _ => None,
-        });
-
-    let _ = me;
-
     if rec.was_floating {
         send_action_checked(
             "move-window-to-floating",
@@ -1883,14 +1920,18 @@ fn restore_snapped(id: u64, rec: &SnapRecord) {
             );
         }
         if let (Some(x), Some(y)) = (rec.x, rec.y) {
-            send_action_checked(
-                "move-floating-window",
-                Action::MoveFloatingWindow {
-                    id: Some(id),
-                    x: PositionChange::SetFixed(x),
-                    y: PositionChange::SetFixed(y),
-                },
-            );
+            // rec.x/rec.y are in workspace-view coordinates. SetFixed expects working-area
+            // coordinates, so compute the delta from the current position instead.
+            if let Some((cx, cy, true)) = get_window_position(id) {
+                send_action_checked(
+                    "move-floating-window",
+                    Action::MoveFloatingWindow {
+                        id: Some(id),
+                        x: PositionChange::AdjustFixed(x - cx),
+                        y: PositionChange::AdjustFixed(y - cy),
+                    },
+                );
+            }
         }
     } else {
         if rec.width > 0 {
@@ -1906,7 +1947,10 @@ fn restore_snapped(id: u64, rec: &SnapRecord) {
             send_action(Action::FocusWindow { id });
             send_action_checked(
                 "move-column-to-index",
-                Action::MoveColumnToIndex { index: col, focus: true },
+                Action::MoveColumnToIndex {
+                    index: col,
+                    focus: true,
+                },
             );
         }
     }
