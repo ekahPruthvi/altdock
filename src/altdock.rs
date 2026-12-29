@@ -903,6 +903,37 @@ fn app_id_candidates(app_id: &str) -> Vec<String> {
     out
 }
 
+// g_app_info_get_executable/name can return NULL for broken .desktop entries, and the
+// gtk-rs wrappers dereference the pointer without a null check. Check first.
+fn app_info_executable_name(info: &gio::DesktopAppInfo) -> Option<String> {
+    use gtk4::glib::translate::ToGlibPtr;
+    unsafe {
+        let ptr = gio::ffi::g_app_info_get_executable(
+            info.upcast_ref::<gio::AppInfo>().to_glib_none().0,
+        );
+        if ptr.is_null() {
+            return None;
+        }
+        let path = std::ffi::CStr::from_ptr(ptr).to_string_lossy();
+        std::path::Path::new(path.as_ref())
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+    }
+}
+
+fn app_info_name(info: &gio::DesktopAppInfo) -> String {
+    use gtk4::glib::translate::ToGlibPtr;
+    unsafe {
+        let ptr = gio::ffi::g_app_info_get_name(
+            info.upcast_ref::<gio::AppInfo>().to_glib_none().0,
+        );
+        if ptr.is_null() {
+            return String::new();
+        }
+        std::ffi::CStr::from_ptr(ptr).to_string_lossy().into_owned()
+    }
+}
+
 fn find_desktop_info(app_id: &str) -> Option<gio::DesktopAppInfo> {
     if app_id.is_empty() {
         return None;
@@ -946,17 +977,14 @@ fn find_desktop_info(app_id: &str) -> Option<gio::DesktopAppInfo> {
                 }
             }
             if by_exec.is_none() {
-                let exe = app.executable();
-                if exe
-                    .file_name()
-                    .and_then(|n| n.to_str())
+                if app_info_executable_name(d)
                     .map(|n| n.eq_ignore_ascii_case(app_id))
                     .unwrap_or(false)
                 {
                     by_exec = Some(d.clone());
                 }
             }
-            if by_name.is_none() && app.name().to_lowercase() == lower {
+            if by_name.is_none() && app_info_name(d).to_lowercase() == lower {
                 by_name = Some(d.clone());
             }
         }
